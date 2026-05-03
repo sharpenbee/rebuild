@@ -208,34 +208,36 @@ public class ApprovalStepService extends BaseService {
         setApprovalLastX(recordOfMain, approver, remark);
 
         // 拒绝了直接返回（或签模式，或会签模式且需要100%同意）
-        if (state == ApprovalState.REJECTED || state == ApprovalState.BACKED) {
+        // 退回（BACKED）无论如何都应该直接执行退回逻辑
+        if (state == ApprovalState.BACKED) {
+            // 退回：直接执行退回逻辑
+            cancelAliveSteps(recordId, approvalId, currentNode, stepRecordId, true);
+
+            ID[] backedApprovers = createBackedNodes(currentNode, nextNode, recordId, approvalId, approver, remark);
+
+            recordOfMain.setString(EntityHelper.ApprovalStepNode, nextNode);
+            setApprovalStepX37(recordOfMain, backedApprovers);
+            super.update(recordOfMain);
+            return;
+        }
+
+        if (state == ApprovalState.REJECTED) {
             // 或签模式：一人驳回直接驳回
             // 会签模式且需要100%同意：一人驳回直接驳回
             if (FlowNode.SIGN_OR.equals(signMode) || passThreshold == 100) {
                 // 拒绝了，同一节点的其他审批人全部作废
                 cancelAliveSteps(recordId, approvalId, currentNode, stepRecordId, true);
 
-                // 退回
-                if (state == ApprovalState.BACKED) {
-                    ID[] backedApprovers = createBackedNodes(currentNode, nextNode, recordId, approvalId, approver, remark);
+                recordOfMain.setInt(EntityHelper.ApprovalState, ApprovalState.REJECTED.getState());
+                recordOfMain.setNull(EntityHelper.ApprovalStepNode);
+                setApprovalStepX37(recordOfMain, null);
+                super.update(recordOfMain);
 
-                    recordOfMain.setString(EntityHelper.ApprovalStepNode, nextNode);
-                    setApprovalStepX37(recordOfMain, backedApprovers);
-                    super.update(recordOfMain);
-                }
-                // 驳回
-                else {
-                    recordOfMain.setInt(EntityHelper.ApprovalState, ApprovalState.REJECTED.getState());
-                    recordOfMain.setNull(EntityHelper.ApprovalStepNode);
-                    setApprovalStepX37(recordOfMain, null);
-                    super.update(recordOfMain);
+                String rejectedMsg = Language.L("@%s 驳回了你的 %s 审批，请重新提交", approver, entityLabel);
+                if (StringUtils.isNotBlank(remark)) rejectedMsg += "\n > " + remark;
+                sendNotification(submitter, rejectedMsg, recordId);
 
-                    String rejectedMsg = Language.L("@%s 驳回了你的 %s 审批，请重新提交", approver, entityLabel);
-                    if (StringUtils.isNotBlank(remark)) rejectedMsg += "\n > " + remark;
-                    sendNotification(submitter, rejectedMsg, recordId);
-
-                    execTriggersWhenSR(recordOfMain, TriggerWhen.REJECTED);
-                }
+                execTriggersWhenSR(recordOfMain, TriggerWhen.REJECTED);
                 return;
             }
             // 会签模式且不需要100%同意：驳回作为"不同意票"，继续等待或判断
@@ -310,12 +312,7 @@ public class ApprovalStepService extends BaseService {
 
             // 如果需要驳回（同意票未达门槛）
             if (shouldReject) {
-                // 标记当前步骤为驳回
-                Record rejectStep = EntityHelper.forUpdate(stepRecordId, approver, false);
-                rejectStep.setInt("state", ApprovalState.REJECTED.getState());
-                super.update(rejectStep);
-                
-                // 作废同一节点的其他审批人
+                // 作废同一节点的其他审批人（不包括当前步骤，当前步骤保持真实投票状态）
                 cancelAliveSteps(recordId, approvalId, currentNode, stepRecordId, true);
                 
                 // 更新主记录状态为驳回
@@ -324,7 +321,15 @@ public class ApprovalStepService extends BaseService {
                 setApprovalStepX37(recordOfMain, null);
                 super.update(recordOfMain);
 
-                String rejectedMsg = Language.L("@%s 驳回了你的 %s 审批，请重新提交", approver, entityLabel);
+                // 根据当前审批人的投票状态选择不同的通知消息
+                String rejectedMsg;
+                if (state == ApprovalState.REJECTED) {
+                    // 当前审批人投了驳回票
+                    rejectedMsg = Language.L("@%s 驳回了你的 %s 审批，请重新提交", approver, entityLabel);
+                } else {
+                    // 整体投票未达标（当前审批人可能投了同意票）
+                    rejectedMsg = Language.L("你的 %s 审批未通过，同意票未达到 %d%% 的门槛，请重新提交", entityLabel, passThreshold);
+                }
                 if (StringUtils.isNotBlank(remark)) rejectedMsg += "\n > " + remark;
                 sendNotification(submitter, rejectedMsg, recordId);
 
