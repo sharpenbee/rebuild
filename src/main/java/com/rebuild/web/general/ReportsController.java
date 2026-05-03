@@ -169,6 +169,12 @@ public class ReportsController extends BaseController {
         if (isPdf || isOnlyPdf(entity, reportId)) {
             output = PdfConverter.convertPdf(output.toPath()).toFile();
             fileName = fileName.substring(0, fileName.lastIndexOf(".")) + ".pdf";
+            
+            ConfigBean reportConfig = DataReportManager.instance.getReportRaw(reportId, entity);
+            String reportTitle = reportConfig.getString("name");
+            java.util.Date exportTime = CalendarUtils.now();
+            
+            output = PdfConverter.reSavePdf4Meta(output, fileName, reportTitle, exportTime);
         }
 
         if (ServletUtils.isAjaxRequest(request)) {
@@ -239,6 +245,16 @@ public class ReportsController extends BaseController {
                 final String typeOutput = getParameter(request, "output");
                 if ("PDF".equalsIgnoreCase(typeOutput) || isOnlyPdf(entity, useReport)) {
                     output = PdfConverter.convertPdf(output.toPath()).toFile();
+                    String pdfFileName = DataReportManager.getPrettyReportName(useReport, 
+                            exporter.getRandomIdOfExportData413() == null ? entity : exporter.getRandomIdOfExportData413(), 
+                            output.getName());
+                    pdfFileName = pdfFileName.substring(0, pdfFileName.lastIndexOf(".")) + ".pdf";
+                    
+                    ConfigBean reportConfig = DataReportManager.instance.getReportRaw(useReport, entity);
+                    String reportTitle = reportConfig.getString("name");
+                    java.util.Date exportTime = CalendarUtils.now();
+                    
+                    output = PdfConverter.reSavePdf4Meta(output, pdfFileName, reportTitle, exportTime);
                 }
 
             } else {
