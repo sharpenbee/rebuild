@@ -1,6 +1,19 @@
 name: Test Coverage
 
-on: [push]
+on:
+  push:
+    branches:
+      - main
+      - develop
+    paths-ignore:
+      - '**/*.md'
+      - '**/*.txt'
+      - 'docs/**'
+      - '.github/ISSUE_TEMPLATE/**'
+      - 'LICENSE'
+      - 'SECURITY.md'
+      - 'README.md'
+      - 'COMMERCIAL'
 
 jobs:
   test-coverage:
