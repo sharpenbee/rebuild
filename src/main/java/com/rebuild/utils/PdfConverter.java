@@ -147,7 +147,9 @@ public class PdfConverter {
 
             if (reportTitle != null) {
                 PDPage titlePage = createTitlePage(cleand, reportTitle, exportTime);
-                cleand.addPage(titlePage);
+                if (titlePage != null) {
+                    cleand.addPage(titlePage);
+                }
             }
 
             origin.getPages().forEach(cleand::addPage);
@@ -207,7 +209,7 @@ public class PdfConverter {
 
         if (fontTitle == null) {
             log.warn("No Chinese font available, skip creating PDF title page");
-            return page;
+            return null;
         }
 
         try (PDPageContentStream contentStream = new PDPageContentStream(document, page)) {
