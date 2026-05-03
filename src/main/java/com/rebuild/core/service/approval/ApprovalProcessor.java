@@ -212,7 +212,7 @@ public class ApprovalProcessor extends SetUser {
         Set<String> ccAccounts = nextNodes.getCcAccounts(this.recordId);
 
         Application.getBean(ApprovalStepService.class)
-                .txApprove(approvedStep, currentNode.getSignMode(), ccUsers, ccAccounts, nextApprovers, nextNode, addedData, checkUseGroup);
+                .txApprove(approvedStep, currentNode.getSignMode(), currentNode.getPassThreshold(), ccUsers, ccAccounts, nextApprovers, nextNode, addedData, checkUseGroup);
 
         // 同意时共享
         if (state == ApprovalState.APPROVED) {
