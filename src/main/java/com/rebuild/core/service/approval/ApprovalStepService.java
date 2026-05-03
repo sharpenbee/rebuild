@@ -138,6 +138,7 @@ public class ApprovalStepService extends BaseService {
      * 审批/驳回
      * @param stepRecord
      * @param signMode
+     * @param passThreshold 会签通过百分比门槛（0-100），默认100%
      * @param ccUsers
      * @param ccAccounts
      * @param nextApprovers [驳回时无需]
@@ -145,7 +146,7 @@ public class ApprovalStepService extends BaseService {
      * @param addedData [驳回时无需]
      * @param checkUseGroup [驳回时无需]
      */
-    public void txApprove(Record stepRecord, String signMode, Set<ID> ccUsers, Set<String> ccAccounts, Set<ID> nextApprovers, String nextNode, Record addedData, String checkUseGroup) {
+    public void txApprove(Record stepRecord, String signMode, int passThreshold, Set<ID> ccUsers, Set<String> ccAccounts, Set<ID> nextApprovers, String nextNode, Record addedData, String checkUseGroup) {
         // 审批时更新主记录。驳回时不会/不要传这个值
         if (addedData != null) {
             GeneralEntityServiceContextHolder.setAllowForceUpdate(addedData.getPrimary());
@@ -206,21 +207,27 @@ public class ApprovalStepService extends BaseService {
         final Record recordOfMain = EntityHelper.forUpdate(recordId, approver, false);
         setApprovalLastX(recordOfMain, approver, remark);
 
-        // 拒绝了直接返回
-        if (state == ApprovalState.REJECTED || state == ApprovalState.BACKED) {
-            // 拒绝了，同一节点的其他审批人全部作废
+        // 拒绝了直接返回（或签模式，或会签模式且需要100%同意）
+        // 退回（BACKED）无论如何都应该直接执行退回逻辑
+        if (state == ApprovalState.BACKED) {
+            // 退回：直接执行退回逻辑
             cancelAliveSteps(recordId, approvalId, currentNode, stepRecordId, true);
 
-            // 退回
-            if (state == ApprovalState.BACKED) {
-                ID[] backedApprovers = createBackedNodes(currentNode, nextNode, recordId, approvalId, approver, remark);
+            ID[] backedApprovers = createBackedNodes(currentNode, nextNode, recordId, approvalId, approver, remark);
 
-                recordOfMain.setString(EntityHelper.ApprovalStepNode, nextNode);
-                setApprovalStepX37(recordOfMain, backedApprovers);
-                super.update(recordOfMain);
-            }
-            // 驳回
-            else {
+            recordOfMain.setString(EntityHelper.ApprovalStepNode, nextNode);
+            setApprovalStepX37(recordOfMain, backedApprovers);
+            super.update(recordOfMain);
+            return;
+        }
+
+        if (state == ApprovalState.REJECTED) {
+            // 或签模式：一人驳回直接驳回
+            // 会签模式且需要100%同意：一人驳回直接驳回
+            if (FlowNode.SIGN_OR.equals(signMode) || passThreshold == 100) {
+                // 拒绝了，同一节点的其他审批人全部作废
+                cancelAliveSteps(recordId, approvalId, currentNode, stepRecordId, true);
+
                 recordOfMain.setInt(EntityHelper.ApprovalState, ApprovalState.REJECTED.getState());
                 recordOfMain.setNull(EntityHelper.ApprovalStepNode);
                 setApprovalStepX37(recordOfMain, null);
@@ -231,12 +238,14 @@ public class ApprovalStepService extends BaseService {
                 sendNotification(submitter, rejectedMsg, recordId);
 
                 execTriggersWhenSR(recordOfMain, TriggerWhen.REJECTED);
+                return;
             }
-            return;
+            // 会签模式且不需要100%同意：驳回作为"不同意票"，继续等待或判断
         }
 
         // 或签/会签
         boolean goNextNode = true;
+        boolean shouldReject = false;
 
         final String approveMsg = ApprovalHelper.buildApproveMsg(entityMeta);
 
@@ -244,7 +253,7 @@ public class ApprovalStepService extends BaseService {
         if (FlowNode.SIGN_OR.equals(signMode)) {
             cancelAliveSteps(recordId, approvalId, currentNode, stepRecordId, true);
         }
-        // 会签:检查是否都签了
+        // 会签:检查是否都签了，并判断是否达到通过门槛（支持提前通过/提前驳回）
         else {
             Object[][] currentNodeApprovers = Application.createQueryNoFilter(
                     "select state,isWaiting,stepId from RobotApprovalStep where recordId = ? and approvalId = ? and node = ? and isCanceled = 'F'")
@@ -252,11 +261,80 @@ public class ApprovalStepService extends BaseService {
                     .setParameter(2, approvalId)
                     .setParameter(3, currentNode)
                     .array();
+            
+            int totalApprovers = currentNodeApprovers.length;
+            int approvedCount = 0;
+            int rejectedCount = 0;
+            int pendingCount = 0;
+            
             for (Object[] o : currentNodeApprovers) {
-                if ((Integer) o[0] == ApprovalState.DRAFT.getState()) {
-                    goNextNode = false;
-                    break;
+                int approverState = (Integer) o[0];
+                if (approverState == ApprovalState.APPROVED.getState()) {
+                    approvedCount++;
+                } else if (approverState == ApprovalState.REJECTED.getState() || approverState == ApprovalState.BACKED.getState()) {
+                    rejectedCount++;
+                } else if (approverState == ApprovalState.DRAFT.getState()) {
+                    pendingCount++;
                 }
+            }
+
+            // 提前通过判断：当前同意票占比已达到或超过门槛
+            // 使用整数乘法避免浮点数精度问题：approvedCount * 100 >= passThreshold * totalApprovers
+            boolean canPassEarly = (approvedCount * 100) >= (passThreshold * totalApprovers);
+            
+            // 提前驳回判断：即使剩下的人都同意，也无法达到门槛
+            // 最大可能同意数 = 当前同意数 + 待审批数
+            int maxPossibleApproved = approvedCount + pendingCount;
+            boolean shouldRejectEarly = (maxPossibleApproved * 100) < (passThreshold * totalApprovers);
+
+            if (canPassEarly) {
+                // 提前通过
+                goNextNode = true;
+                // 作废待审批的步骤
+                cancelAliveSteps(recordId, approvalId, currentNode, stepRecordId, true);
+            } else if (shouldRejectEarly) {
+                // 提前驳回
+                goNextNode = false;
+                shouldReject = true;
+            } else if (pendingCount > 0) {
+                // 还有人没审批，且无法提前判断，继续等待
+                goNextNode = false;
+            } else {
+                // 所有人都审批完了，计算最终结果
+                int passPercentage = (int) ((double) approvedCount / totalApprovers * 100);
+                if (passPercentage >= passThreshold) {
+                    goNextNode = true;
+                } else {
+                    goNextNode = false;
+                    shouldReject = true;
+                }
+            }
+
+            // 如果需要驳回（同意票未达门槛）
+            if (shouldReject) {
+                // 作废同一节点的其他审批人（不包括当前步骤，当前步骤保持真实投票状态）
+                cancelAliveSteps(recordId, approvalId, currentNode, stepRecordId, true);
+                
+                // 更新主记录状态为驳回
+                recordOfMain.setInt(EntityHelper.ApprovalState, ApprovalState.REJECTED.getState());
+                recordOfMain.setNull(EntityHelper.ApprovalStepNode);
+                setApprovalStepX37(recordOfMain, null);
+                super.update(recordOfMain);
+
+                // 根据当前审批人的投票状态选择不同的通知消息
+                String rejectedMsg;
+                if (state == ApprovalState.REJECTED) {
+                    // 当前审批人投了驳回票
+                    rejectedMsg = Language.L("@%s 驳回了你的 %s 审批，请重新提交", approver, entityLabel);
+                } else {
+                    // 整体投票未达标（当前审批人可能投了同意票）
+                    rejectedMsg = Language.L("你的 %s 审批未通过，同意票未达到 %d%% 的门槛，请重新提交", entityLabel, passThreshold);
+                }
+                if (StringUtils.isNotBlank(remark)) rejectedMsg += "\n > " + remark;
+                sendNotification(submitter, rejectedMsg, recordId);
+
+                execTriggersWhenSR(recordOfMain, TriggerWhen.REJECTED);
+                return;
             }
 
             // 更新下一步审批人可以开始了（若有）
