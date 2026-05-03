@@ -175,11 +175,11 @@ public class FlowNode {
 
     /**
      * 会签通过百分比门槛
-     * @return 0-100 的整数，默认为 100（需所有人同意）
+     * @return 1-100 的整数，默认为 100（需所有人同意）
      */
     public int getPassThreshold() {
         Integer threshold = getDataMap().getInteger("passThreshold");
-        if (threshold == null || threshold < 0 || threshold > 100) {
+        if (threshold == null || threshold < 1 || threshold > 100) {
             return 100;
         }
         return threshold;

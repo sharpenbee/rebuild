@@ -639,13 +639,31 @@ class ApproverNodeConfig extends StartNodeConfig {
   constructor(props) {
     super(props)
     this.state.signMode = props.signMode || 'OR'
-    this.state.passThreshold = props.passThreshold || 100
+    // 确保 passThreshold 是 1-100 之间的整数
+    let pt = props.passThreshold
+    if (pt == null || pt < 1 || pt > 100) {
+      pt = 100
+    }
+    this.state.passThreshold = pt
     if (!props.users || props.users.length === 0) this.state.users = 'SPEC'
     else if (props.users[0] === 'SELF') this.state.users = 'SELF'
     else this.state.users = 'SPEC'
     // v4.2 兼容
     if (props.editableFields && props.editableFields.length > 0 && !props.editableMode) {
       this.state.editableMode = '10'
+    }
+  }
+
+  handleChangeAfter(name, value) {
+    if (name === 'passThreshold') {
+      // 确保 passThreshold 是 1-100 之间的整数
+      let pt = parseInt(value, 10)
+      if (isNaN(pt)) pt = 100
+      else if (pt < 1) pt = 1
+      else if (pt > 100) pt = 100
+      if (this.state.passThreshold !== pt) {
+        this.setState({ passThreshold: pt })
+      }
     }
   }
 
