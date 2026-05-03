@@ -223,7 +223,11 @@ class SimpleNode extends NodeSpec {
       if (data.allowCountersign) descs.push($L('允许加签'))
       // if (data.allowBatch) descs.push($L('允许批量'))
       if (data.allowFinish) descs.push($L('允许结束'))
-      descs.push(data.signMode === 'AND' ? $L('会签') : data.signMode === 'ALL' ? $L('依次审批') : $L('或签'))
+      let signDesc = data.signMode === 'ALL' ? $L('依次审批') : (data.signMode === 'AND' ? $L('会签') : $L('或签'))
+      if (data.signMode === 'AND' && data.passThreshold && data.passThreshold !== 100) {
+        signDesc += ` (${data.passThreshold}%)`
+      }
+      descs.push(signDesc)
       if (data.expiresAuto && ~~data.expiresAuto.expiresAuto > 0) descs.push($L('限时审批'))
       if (~~data.editableMode > 0 || (data.editableFields || []).length > 0) descs.push($L('记录可修改'))
     } else if (this.nodeType === 'start') {
@@ -635,12 +639,31 @@ class ApproverNodeConfig extends StartNodeConfig {
   constructor(props) {
     super(props)
     this.state.signMode = props.signMode || 'OR'
+    // 确保 passThreshold 是 1-100 之间的整数
+    let pt = props.passThreshold
+    if (pt == null || pt < 1 || pt > 100) {
+      pt = 100
+    }
+    this.state.passThreshold = pt
     if (!props.users || props.users.length === 0) this.state.users = 'SPEC'
     else if (props.users[0] === 'SELF') this.state.users = 'SELF'
     else this.state.users = 'SPEC'
     // v4.2 兼容
     if (props.editableFields && props.editableFields.length > 0 && !props.editableMode) {
       this.state.editableMode = '10'
+    }
+  }
+
+  handleChangeAfter(name, value) {
+    if (name === 'passThreshold') {
+      // 确保 passThreshold 是 1-100 之间的整数
+      let pt = parseInt(value, 10)
+      if (isNaN(pt)) pt = 100
+      else if (pt < 1) pt = 1
+      else if (pt > 100) pt = 100
+      if (this.state.passThreshold !== pt) {
+        this.setState({ passThreshold: pt })
+      }
     }
   }
 
@@ -716,6 +739,31 @@ class ApproverNodeConfig extends StartNodeConfig {
               <input className="custom-control-input" type="radio" name="signMode" value="AND" onChange={this.handleChange} checked={this.state.signMode === 'AND'} />
               <span className="custom-control-label">{$L('会签 (需所有审批人同意)')}</span>
             </label>
+            <div className={`pl-4 mb-2 ${this.state.signMode === 'AND' ? '' : 'hide'}`}>
+              <div className="form-row align-items-center">
+                <div className="col-auto">
+                  <span className="form-text">{$L('通过百分比门槛')}:</span>
+                </div>
+                <div className="col-auto">
+                  <input 
+                    type="number" 
+                    className="form-control form-control-sm" 
+                    style={{ width: '80px' }}
+                    min="1" 
+                    max="100" 
+                    name="passThreshold" 
+                    value={this.state.passThreshold} 
+                    onChange={this.handleChange} 
+                  />
+                </div>
+                <div className="col-auto">
+                  <span className="form-text">%</span>
+                </div>
+              </div>
+              <p className="form-text text-muted mb-0">
+                {$L('只有同意票占比达到或超过此门槛时，审批才会通过')}
+              </p>
+            </div>
             <label className="custom-control custom-control-sm custom-radio mb-2">
               <input className="custom-control-input" type="radio" name="signMode" value="OR" onChange={this.handleChange} checked={this.state.signMode === 'OR'} />
               <span className="custom-control-label">{$L('或签 (一名审批人同意或拒绝)')}</span>
@@ -970,6 +1018,7 @@ class ApproverNodeConfig extends StartNodeConfig {
       nodeName: this.state.nodeName,
       users: this.state.users === 'SPEC' ? this._UserSelector.getSelected() : [this.state.users],
       signMode: this.state.signMode,
+      passThreshold: this.state.passThreshold,
       selfSelecting: this.state.selfSelecting,
       editableMode: this.state.editableMode,
       editableFields: editableFields,
